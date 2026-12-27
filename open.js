@@ -298,7 +298,7 @@ function tree(){
   diagram.append($el('p','muted captionline','The dotted steps need special care. Open the chart for the sources at each generation.'));
  }else{
   const pair=kind==='couple';
-  diagram.append(label(pair?'Spouses':'Parents'),make('div','nodes',...branch[4].map(node)));
+  diagram.append(label(pair?'Spouses':branch[4].length===1?'Parent':'Parents'),make('div','nodes',...branch[4].map(node)));
   if(!pair){
    const c=kind==='memory'?'mem':kind==='inferred'||kind==='mixed'?'sus':'';
    diagram.append(line(c),$el('div','connector',({mixed:'Named and inferred links',memory:'Family account',inferred:'Inferred relationship',record:'Named in the records'})[kind]),line(c),make('div','nodes',...branch[5].map(node)))
@@ -407,7 +407,7 @@ async function book(){
   }
  };
  const search=searchbar('Find a chapter','Person, place or page number',route.q,q=>{route.q=q;update()});
- const highlights=make('div','btray',...[['Close family',data.latest?.page||27],['The three siblings',78],['Occupations',5],['The reunion',16],['Evidence',data.latest?89:84],['Research log',data.pageCount||86]].map(([s,n])=>btn(s,()=>jump(n))));
+ const highlights=make('div','btray',...[['Grandparents',data.latest?.page||99],['Close family',87],['The three siblings',78],['Occupations',5],['The reunion',16],['Military service',117],['A church founder?',125],['Evidence',108],['Research log',119]].map(([s,n])=>btn(s,()=>jump(n))));
  page.append(chapterHeadline('The research album','Read the family history','Read the chapters here or save the printable edition for later. Page numbers match the album. Please keep downloaded copies private.'),documents(),make('div','toolbar',search),highlights,count,grid);update()
 }
 
