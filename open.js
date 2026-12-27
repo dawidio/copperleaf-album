@@ -52,7 +52,7 @@ function scrubView(){
 function lock(auto=false){
  idleDeadline=0;
  ++episode;opening=false;abort.abort();abort=new AbortController();clearTimeout(sleepTimer);
- scrubView();clearUrls(pdfPool);data=null;secret=null;byId=null;reader=null;tour=[];position=0;route={};inside.hidden=true;locked.hidden=false;
+ scrubView();$('#paths').replaceChildren();clearUrls(pdfPool);data=null;secret=null;byId=null;reader=null;tour=[];position=0;route={};inside.hidden=true;locked.hidden=false;
  keyField.value='';showSecret(false);submit.disabled=false;submit.textContent='Open album';$('#notice').hidden=true;
  message.textContent=auto?'The album locked after 30 minutes. Enter the code to reopen it.':'';
  document.title='Our family album';window.scrollTo(0,0);
@@ -191,11 +191,31 @@ function showPic(k){
 }
 dlg.onclose=()=>{if(!dlg.open){dlg.replaceChildren();queue=[]}};
 dlg.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();showPic(index+(e.key==='ArrowLeft'?-1:1))}};
+const pickSide=k=>data?.paths&&['p','m'].includes(k)&&data.paths[k]?k:'';
+const sideNow=()=>data?.paths?.[route.side]||null;
+const routePics=()=>sideNow()?sideNow().images.map(id=>byId.get(id)).filter(Boolean):data.pics;
+const charts=()=>routePics().filter(p=>p.g==='tree').map(p=>p.id);
+const routePages=()=>sideNow()?.pages||reader.map(p=>p.page);
+const article=n=>sideNow()?.excerpts?.[n]||reader[n-1];
+const inOrder=n=>!sideNow()||sideNow().pages.includes(n);
+function paths(){
+ const group=$('#paths');group.replaceChildren();
+ if(!data.paths)return;
+ const bar=make('div','switcher');
+ bar.setAttribute('role','group');bar.setAttribute('aria-label','Choose a family');
+ for(const [side,label] of [['','Both families'],...Object.entries(data.paths).map(([k,d])=>[k,d.label])]){
+  const b=btn(label,()=>{if(side!==route.side)go({view:route.view,side})});
+  b.setAttribute('aria-pressed',String(side===route.side));bar.append(b)
+ }
+ group.append(bar)
+}
 function go(where,first=false){
  if(!secret)return;
+ const side=pickSide(first?location.hash.slice(1):where.side??route.side);
+ where={...where,side};
  if(!first){tour[position]={...route,y:window.scrollY};position++;tour.length=position}
  tour[position]=where;
- try{history[first?'replaceState':'pushState']({p:position},'',location.pathname)}catch{}
+ try{history[first?'replaceState':'pushState']({p:position},'',location.pathname+(side?'#'+side:''))}catch{}
  render(where)
 }
 window.onpopstate=e=>{
@@ -207,7 +227,7 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>go({view:b.dat
 function jump(n){go({view:'book',n})}
 function family(id,person){go({view:'tree',id,person})}
 function render(next){
- scrubView();route=next;
+ scrubView();route=next;paths();
  for(const b of document.querySelectorAll('nav button')){
   if(b.dataset.view===route.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')
  }
@@ -218,29 +238,42 @@ function chapterHeadline(label,title,description){
  return make('div','sectionhead',tagline(label),$el('h1','',title),para(description))
 }
 function home(){
- const headline=$el('h1');let [l,r]=data.title.split(' & ');headline.append(l+' ',$el('i','','&'),' '+r);
- const main=make('div','',tagline('The family collection'),headline,$el('p','lede',data.intro),make('div','actions',btn('Explore the tree',()=>family(data.families[0][0]),'prime'),btn('Browse photos',()=>go({view:'photos'}),'outline')));
- const fig=make('figure','',art(data.homePhoto,'photobox',[data.homePhoto,data.reunionImage]),make('figcaption','',data.homeCaption+' ',btn('See the caption',()=>preview(data.reunionImage,[data.homePhoto,data.reunionImage]),'textlink')));
- page.append(make('div','hero',main,fig));
- if(data.latest){
-  const {image,heading,intro,action,page:target}=data.latest;
-  const summary=make('div','',tagline('The newest chapter'),$el('h2','',heading),para(intro),btn(action,()=>jump(target),'textlink'));
-  const chart=art(image,'photobox',data.pics.filter(p=>p.g==='tree').map(p=>p.id));
+ const side=sideNow(),open=data.opening,branch=side?.branch||data.families[0][0];
+ const headline=$el('h1','',side?.heading||open?.subject||data.title);
+ const main=make('div','',tagline(side?.sideTitle||open?.prefix||'The family collection'),headline,$el('p','lede',side?.intro||data.intro),
+   make('div','actions',btn('Explore the tree',()=>family(branch),'prime'),btn('Browse photos',()=>go({view:'photos'}),'outline')));
+ const portraits=side?[side.opening]:open?.portraits||[[data.homePhoto,data.homeCaption,'The reunion',16]];
+ const panel=$el('div',portraits.length===2?'portraits':'portrait');
+ for(const [pic,caption,action,n] of portraits){
+  panel.append(make('figure','',art(pic,'photobox',portraits.map(p=>p[0])),
+   make('figcaption','',caption,btn(action,()=>jump(n),'textlink'))))
+ }
+ page.append(make('div','hero history-home',main,panel));
+ if(side||data.latest){
+  const {image,heading,intro,action,page:target}=side?{image:side.chart,heading:side.label+' family tree',intro:side.households.length+' households. Follow the names on the chart, then visit each family for the records behind it.',action:'Read from the chart',page:side.page}:data.latest;
+  const summary=make('div','',tagline('Generations'),$el('h2','',heading),para(intro),btn(action,()=>jump(target),'textlink'));
+  const chart=art(image,'photobox',charts());
   page.append(make('section','strip newest',summary,chart))
  }
- const quick=$el('div','quick'),sibs=data.families[1];
- for(const id of sibs[5]){
-  const p=data.people[id];
-  const b=btn('',()=>family(sibs[0],id));b.append($el('strong','',p[0]),$el('span','subtitle',p[1]));quick.append(b)
- }
- const text=make('div','',tagline('In her own words'),$el('h2','',data.featureTitle),para(data.featureText),btn('Read the airport story',()=>jump(79),'textlink'));
- page.append(make('section','strip feature',art(data.featurePicture,'thinpic'),text,quick));
  const stories=$el('div','storygrid');
- for(const [pic,title,detail,p] of data.more){
+ for(const [pic,title,detail,p] of side?.stories||data.more){
   const b=btn('',()=>jump(p),'storycard');
   b.append(make('span','frame',img(pic,true)),$el('h3','',title),$el('span','muted',detail));stories.append(b)
  }
- page.append(make('section','strip',tagline('From both branches'),$el('h2','', 'More family stories'),stories));
+ page.append(make('section','strip',tagline(side?.heading||'From both branches'),$el('h2','', 'Family stories'),stories));
+ if(!side||side.images.includes(data.homePhoto)){
+  const pair=[data.homePhoto,data.reunionImage];
+  const reunion=make('div','',tagline('The family album'),$el('h2','','The 1957 reunion'),para(data.homeCaption),
+   make('div','actions',btn('See the caption',()=>preview(data.reunionImage,pair),'textlink'),btn('Read the story',()=>jump(16),'textlink')));
+  page.append(make('section','strip newest',reunion,art(data.homePhoto,'photobox',pair)));
+  const quick=$el('div','quick'),sibs=data.families.find(f=>f[0]==='three')||data.families[1];
+  for(const id of sibs[5]){
+   const p=data.people[id];
+   const b=btn('',()=>family(sibs[0],id));b.append($el('strong','',p[0]),$el('span','subtitle',p[1]));quick.append(b)
+  }
+  const text=make('div','',tagline('In her own words'),$el('h2','',data.featureTitle),para(data.featureText),btn('Read the airport story',()=>jump(79),'textlink'));
+  page.append(make('section','strip feature',art(data.featurePicture,'thinpic'),text,quick))
+ }
  page.append(make('div','strip',tagline('Keep a copy'),$el('h2','','For the family bookshelf'),documents()))
 }
 function field(label,choices,selected,callback){
@@ -254,7 +287,10 @@ function searchbar(label,placeholder,value,update){
  return make('label','field',$el('span','',label),f)
 }
 function tree(){
- const fs=data.families,pe=data.people;
+ const side=sideNow();
+ const fs=side?side.households.map(id=>data.families.find(f=>f[0]===id)):data.families;
+ const ids=new Set(fs.flatMap(f=>[...f[4],...f[5],...(f[8]||[])]));
+ const pe=side?Object.fromEntries([...ids].map(id=>[id,data.people[id]])):data.people;
  let branch=fs.find(a=>a[0]===route.id)||fs[0];
  let person=route.person||branch[6];
  const selector=field('Choose a branch',fs.map(f=>[f[0],f[1]]),branch[0],id=>family(id));
@@ -262,8 +298,8 @@ function tree(){
  const finder=field('Find a person',choices,person,id=>{
   const f=fs.find(r=>[...r[4],...r[5],...(r[8]||[])].includes(id));family(f[0],id)
  });
- const intro=chapterHeadline('People & connections','Family tree','Choose a family, then select a name to see the person’s work, the evidence and the next branch. The relationships are described from David’s point of view.');
- page.append(intro,make('div','toolbar',selector,finder,btn('Full chart',()=>preview('Family-tree',data.pics.filter(p=>p.g==='tree').map(p=>p.id)),'outline')));
+ const intro=chapterHeadline(side?.heading||'People & connections','Family tree','Choose a family, then select a name to see the person’s work, the evidence and the next branch. The relationships are described from David’s point of view.');
+ page.append(intro,make('div','toolbar',selector,finder,btn(side?'Family chart':'Full chart',()=>preview(side?.chart||'Family-tree',charts()),'outline')));
  const card=$el('article','sidecard');card.tabIndex=-1;
  function choose(id,user=false){
   person=id;route.person=id;route.id=branch[0];finder.querySelector('select').value=id;
@@ -271,7 +307,7 @@ function tree(){
   const p=pe[id];card.replaceChildren(tagline(p[2]),$el('h2','',p[0]),$el('strong','',p[1]));
   if(p[4])card.append(art(p[4],'profile-pic'));
   card.append(para(p[3]),btn('Read the evidence · p. '+p[5],()=>jump(p[5]),'textlink'));
-  const other=p[6].filter(v=>v!==branch[0]);
+  const other=p[6].filter(v=>v!==branch[0]&&fs.some(f=>f[0]===v));
   if(other.length){
    const rail=make('div','captionline',$el('span','tag','Related branches'));
    const nav=$el('div','sources');
@@ -306,23 +342,24 @@ function tree(){
   if(branch[8])diagram.append(label(branch[9]||'Siblings'),make('div','nodes',...branch[8].map(node)));
  }
  const desc=make('div','branch',$el('h2','',branch[2]),$el('p','desc',branch[3]),diagram);
- const links=make('div','sources',btn('All family charts',()=>go({view:'photos',group:'tree'}),'textlink'),btn('How to read the evidence',()=>jump(4),'textlink'));
+ const links=make('div','sources',btn('Family charts',()=>go({view:'photos',group:'tree'}),'textlink'),side?btn('Family chapters',()=>go({view:'book'}),'textlink'):btn('How to read the evidence',()=>jump(4),'textlink'));
  desc.append(links);page.append(make('section','treebody',desc,card));choose(person)
 }
 function gallery(){
- const sections=[['featured','Family photographs'],['all','All photographs and records'],...Object.entries(data.groups)];
+ const pictures=routePics(),groups=new Set(pictures.map(x=>x.g)),allowed=new Set(pictures.map(x=>x.id));
+ const sections=[['featured','Family photographs'],['all','All photographs and records'],...Object.entries(data.groups).filter(([id])=>groups.has(id))];
  route.group=route.group||'featured';route.q=route.q||'';
  const list=$el('div','gallery'),count=$el('div','results');count.setAttribute('aria-live','polite');
  const more=btn('Show more',()=>{route.limit=(route.limit||24)+24;update(false)},'outline more');
  const choose=field('Collection',sections,route.group,v=>{route.group=v;route.q='';search.querySelector('input').value='';update()});
- const search=searchbar('Search the whole collection','Name, place, year or record',route.q,val=>{
+ const search=searchbar(sideNow()?'Search this family':'Search the whole collection','Name, place, year or record',route.q,val=>{
   route.q=val;route.group='all';choose.querySelector('select').value='all';update()
  });
  const reset=btn('Reset',()=>{route.group='featured';route.q='';choose.querySelector('select').value='featured';search.querySelector('input').value='';update()},'outline');
  const update=(fresh=true)=>{
   if(fresh){cardsObserver.disconnect();list.replaceChildren();route.limit=24}
   const terms=clean(route.q).split(' '),filter=route.group;
-  const arr=filter==='featured'?data.featured.map(k=>byId.get(k)).filter(Boolean):data.pics.filter(x=>{
+  const arr=filter==='featured'?data.featured.filter(k=>allowed.has(k)).map(k=>byId.get(k)):pictures.filter(x=>{
     const hash=clean([x.id,x.title,x.note,data.groups[x.g]].join(' '));
     return (x.g===filter||filter==='all')&&terms.every(w=>hash.includes(w))
   });
@@ -336,31 +373,38 @@ function gallery(){
   more.hidden=limit>=arr.length;
   if(!fresh&&limit)list.children[Math.max(0,limit-(limit%24||24))]?.focus({preventScroll:true})
  };
- page.append(chapterHeadline('Photographs & original records','The picture collection','Open a photograph for a closer look, its caption and the source. The full collection includes page scans, close-ups and comparison records.'),make('div','toolbar',choose,search,reset),count,list,more);
+ page.append(chapterHeadline(sideNow()?.heading||'Photographs & original records','The picture collection','Open a photograph for a closer look, its caption and the source. The full collection includes page scans, close-ups and comparison records.'),make('div','toolbar',choose,search,reset),count,list,more);
  update(false)
 }
 function documents(){
  const docs=$el('div','docgrid');
- const defs=[['Family-tree','The family tree',data.pics.filter(p=>p.g==='tree').length+' printable charts','Family-tree.pdf'],[data.homePhoto,'The complete album',(data.pageCount?data.pageCount+' pages of photographs':'Photographs')+', sources and notes','Family-tree-and-album.pdf']];
+ const side=sideNow();
+ const defs=side?[[side.chart,side.heading,side.pages.length+' pages · Original page references retained',side.pdf]]:[['Family-tree','The family tree',data.pics.filter(p=>p.g==='tree').length+' printable charts','Family-tree.pdf'],[data.homePhoto,'The complete album',(data.pageCount?data.pageCount+' pages of photographs':'Photographs')+', sources and notes','Family-tree-and-album.pdf']];
  for(const [pic,label,detail,file] of defs){
   const size=data.docSizes?.[file];
   const card=make('div','doc',img(pic,true),make('div','',$el('h3','',label),$el('p','muted',detail),temporaryPDF('Prepare PDF'+(size?' · '+size:''),file)));
   docs.append(card)
  }
- return docs
+ return make('div','downloads',docs,$el('p','muted','PDFs saved from this page open without a code. Keep them private.'))
 }
 function reference(label,url){
  if(typeof url!=='number')return link(label,url);
+ if(!inOrder(url))return null;
  return btn(label+' · p. '+url,()=>jump(url),'textlink')
 }
-function refs(arr){return !arr.length?null:make('div','sources',...arr.map(([label,url])=>reference(label,url)))}
+function refs(arr){
+ const items=arr.map(([label,url])=>reference(label,url)).filter(Boolean);
+ return items.length?make('div','sources',...items):null
+}
 function pageNav(n){
- const back=btn('Previous',()=>jump(n-1));back.disabled=n===1;
- const forward=btn('Next',()=>jump(n+1));forward.disabled=n===reader.length;
+ const order=routePages(),i=order.indexOf(n);
+ const back=btn('Previous',()=>jump(order[i-1]));back.disabled=i<1;
+ const forward=btn('Next',()=>jump(order[i+1]));forward.disabled=i===order.length-1;
  return make('div','pagebar',btn('All chapters',()=>go({view:'book'}),'textlink'),make('div','pair',back,forward))
 }
 function showPage(n){
- const part=reader[n-1],source=make('article','reader',pageNav(n),tagline('Album · Page '+n+' of '+reader.length),$el('h1','',part.title));
+ const side=sideNow(),folio=side?side.label+' · '+(side.pages.indexOf(n)+1)+' of '+side.pages.length+' · Full album p. '+n:'Album · Page '+n+' of '+reader.length;
+ const part=article(n),source=make('article','reader',pageNav(n),tagline(folio),$el('h1','',part.title));
  const images=part.body.filter(q=>q[0]==='pic').map(q=>q[1]);
  for(const [type,a,b] of part.body){
   if(type==='row'){
@@ -368,20 +412,20 @@ function showPage(n){
    for(const [head,description,sources] of a){
     if(head)dl.append($el('dt','',head));
     const dd=$el('dd','',description);
-    if(sources.length)dd.append(refs(sources));
+    const links=refs(sources);if(links)dd.append(links);
     dl.append(dd)
    }
    source.append(dl);
   }else if(type==='jump'){
-   source.append(make('div','sources jump',reference(a[0],a[1])))
+   const destination=reference(a[0],a[1]);if(destination)source.append(make('div','sources jump',destination))
   }else if(type==='pic'){
    source.append(art(a,'photobox',images))
   }else{
    source.append($el(type==='sub'?'h2':'p',type==='caption'?'caption':'',a));
-   if(b.length)source.append(refs(b))
+   const links=refs(b);if(links)source.append(links)
   }
  }
- if(n===1)source.append(make('div','sources',btn('Explore individual relatives',()=>family(data.families[1][0]))));
+ if(n===1)source.append(make('div','sources',btn('Explore individual relatives',()=>family(data.families[0][0]))));
  source.append(pageNav(n));page.replaceChildren(source)
 }
 async function book(){
@@ -392,11 +436,12 @@ async function book(){
   catch{if(current===stamp)page.replaceChildren(para('The notes didn’t load. Please try again.'),btn('Try again',()=>render(route),'outline'));return}
   page.replaceChildren()
  }
- if(route.n&&reader[route.n-1]){showPage(route.n);return}
+ const side=sideNow();
+ if(route.n&&inOrder(route.n)&&reader[route.n-1]){showPage(route.n);return}
  const grid=$el('div','contents'),count=$el('p','results');
  const update=()=>{
   const query=clean(route.q||'');const terms=query.split(' ');
-  const results=reader.filter(p=>{
+  const results=routePages().map(article).filter(p=>{
    if(/^\d+$/.test(query))return p.page===Number(query);
    const text=clean(p.title+' '+JSON.stringify(p.body));return terms.every(k=>text.includes(k))
   });
@@ -407,7 +452,8 @@ async function book(){
   }
  };
  const search=searchbar('Find a chapter','Person, place or page number',route.q,q=>{route.q=q;update()});
- const highlights=make('div','btray',...[['Grandparents',data.latest?.page||99],['Close family',87],['The three siblings',78],['Occupations',5],['The reunion',16],['Military service',117],['A church founder?',125],['Evidence',108],['Research log',119]].map(([s,n])=>btn(s,()=>jump(n))));
- page.append(chapterHeadline('The research album','Read the family history','Read the chapters here or save the printable edition for later. Page numbers match the album. Please keep downloaded copies private.'),documents(),make('div','toolbar',search),highlights,count,grid);update()
+ const routes=side?.highlights||[['Grandparents',data.latest?.page||99],...(data.paths?[['The four siblings',129],['Sweden',131],['Collected writings',133]]:[]),['Close family',87],['The three siblings',78],['Occupations',5],['The reunion',16],['Military service',117],['A church founder?',125],['Evidence',108],['Research log',119]];
+ const highlights=make('div','btray',...routes.filter(([,n])=>reader[n-1]).map(([s,n])=>btn(s,()=>jump(n))));
+ page.append(chapterHeadline(side?.heading||'The research album','Read the family history',side?'The chapters follow this side of the family. Numbers refer to the full album.':'Read the chapters here or save the printable edition for later. Page numbers match the album.'),documents(),make('div','toolbar',search),highlights,count,grid);update()
 }
 
