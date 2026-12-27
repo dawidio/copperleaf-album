@@ -1,0 +1,404 @@
+const $=s=>document.querySelector(s);
+const entry=$('#entry'),keyField=$('#key'),locked=$('#locked'),inside=$('#inside'),page=$('#page'),dlg=$('#viewer'),submit=$('#unlock'),message=$('#message');
+const enc=new TextEncoder(),dec=new TextDecoder();
+const bytes=s=>Uint8Array.from(atob(s),l=>l.charCodeAt(0));
+const clean=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+let data=null,secret=null,byId,reader=null,episode=0,stamp=0,abort=new AbortController(),sleepTimer,noticeTimer;
+let queue=[],index=0,position=0,tour=[],route={},pool=new Map(),pdfPool=new Map(),opening=false;
+const $el=(tag,cls='',copy='')=>{
+ const x=document.createElement(tag);if(cls)x.className=cls;if(copy!==''&&copy!=null)x.textContent=copy;return x;
+};
+const make=(tag,cls,...children)=>{const e=$el(tag,cls);e.append(...children.filter(Boolean));return e};
+const btn=(text,handler,cls='')=>{const b=$el('button',cls,text);b.type='button';b.addEventListener('click',handler);return b};
+const link=(label,url)=>{const a=$el('a','',label);if(/^https?:\/\//i.test(url)){a.href=url;a.target='_blank';a.rel='noreferrer noopener';a.referrerPolicy='no-referrer'}return a};
+const tagline=t=>$el('div','tag with-rule',t), para=t=>$el('p','',t);
+const top=()=>{window.scrollTo({top:0,behavior:'instant'});page.focus({preventScroll:true})};
+function notice(msg){
+ clearTimeout(noticeTimer);const n=$('#notice');n.textContent=msg;n.hidden=false;
+ noticeTimer=setTimeout(()=>{n.hidden=true;n.textContent=''},5000)
+}
+const idleLimit=30*60*1000;
+let idleDeadline=0;
+function checkIdle(){
+ if(!secret)return;
+ const remaining=idleDeadline-Date.now();
+ if(remaining<=0){lock(true);return}
+ clearTimeout(sleepTimer);sleepTimer=setTimeout(checkIdle,remaining);
+}
+function touch(){
+ if(!secret||document.hidden)return;
+ if(idleDeadline&&Date.now()>=idleDeadline){lock(true);return}
+ idleDeadline=Date.now()+idleLimit;checkIdle()
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkIdle()});
+window.addEventListener('focus',checkIdle);
+for (const type of ['pointerdown','touchstart','keydown','scroll'])window.addEventListener(type,touch,{passive:true});
+function showSecret(open){
+ keyField.type=open?'text':'password'; const b=$('#show');
+ b.textContent=open?'Hide':'Show';b.setAttribute('aria-pressed',String(open))
+}
+$('#show').onclick=()=>showSecret(keyField.type==='password');
+keyField.oninput=()=>{message.textContent='';keyField.removeAttribute('aria-invalid')};
+function clearUrls(map){
+ for(const val of map.values())if(typeof val==='string')URL.revokeObjectURL(val);
+ map.clear()
+}
+const cardsObserver=new IntersectionObserver(items=>{
+ for(const item of items)if(item.isIntersecting){cardsObserver.unobserve(item.target);fill(item.target)}
+},{rootMargin:'300px 0px'});
+function scrubView(){
+ ++stamp;cardsObserver.disconnect();dlg.close();dlg.replaceChildren();queue=[];page.replaceChildren();clearUrls(pool);
+}
+function lock(auto=false){
+ idleDeadline=0;
+ ++episode;opening=false;abort.abort();abort=new AbortController();clearTimeout(sleepTimer);
+ scrubView();clearUrls(pdfPool);data=null;secret=null;byId=null;reader=null;tour=[];position=0;route={};inside.hidden=true;locked.hidden=false;
+ keyField.value='';showSecret(false);submit.disabled=false;submit.textContent='Open album';$('#notice').hidden=true;
+ message.textContent=auto?'The album locked after 30 minutes. Enter the code to reopen it.':'';
+ document.title='Our family album';window.scrollTo(0,0);
+ try{history.replaceState(null,'',location.pathname)}catch{}
+}
+$('#lock').onclick=()=>{lock();keyField.focus({preventScroll:true})};
+$('#up').onclick=top;
+window.addEventListener('pagehide',()=>lock());
+window.addEventListener('pageshow',e=>{if(e.persisted)lock()});
+async function get(file,signal=abort.signal){
+ const res=await fetch(file,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal});
+ if(!res.ok)throw new Error('network');
+ return new Uint8Array(await res.arrayBuffer())
+}
+async function decrypt(cipher,key,ref){
+ if(cipher.length<29)throw new Error('incomplete');
+ const alg={name:'AES-GCM',iv:cipher.subarray(0,12),additionalData:enc.encode(ref),tagLength:128};
+ return new Uint8Array(await crypto.subtle.decrypt(alg,key,cipher.subarray(12)))
+}
+function checkFile(file){if(!/^[a-f0-9]{32}\.bin$/.test(file))throw new Error('name');return file}
+async function resource(name){
+ const token=episode, key=secret;
+ const file=checkFile(data.resources[name]);const bytes=await get(file);
+ const plain=await decrypt(bytes,key,file);
+ if(token!==episode)throw Error('closed');
+ return plain
+}
+entry.onsubmit=async event=>{
+ event.preventDefault();if(opening||secret)return;
+ if(!crypto.subtle){message.textContent='Open the secure link in a current web browser to read the album.';return}
+ let code=keyField.value.toLowerCase().replace(/[\s-]+/g,'');
+ if(!code){message.textContent='Enter the code shared with you.';return}
+ opening=true;const id=++episode;submit.disabled=true;submit.textContent='Opening…';message.textContent='';showSecret(false);
+ let part='edition';
+ try{
+  const spec=JSON.parse(dec.decode(await get('edition.json')));
+  if(spec.version!==1||spec.iterations!==900000||bytes(spec.salt).length!==24||bytes(spec.envelope).length!==60)throw Error('format');
+  checkFile(spec.manifest);
+  const key=await crypto.subtle.importKey('raw',enc.encode(code),'PBKDF2',false,['deriveKey']);code='';
+  const derived=await crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes(spec.salt),hash:'SHA-256',iterations:spec.iterations},key,{name:'AES-GCM',length:256},false,['decrypt']);
+  part='code';
+  const material=await decrypt(bytes(spec.envelope),derived,'private-album/1/'+spec.manifest);
+  part='connection';
+  const current=await crypto.subtle.importKey('raw',material,{name:'AES-GCM'},false,['decrypt']);material.fill(0);
+  if(id!==episode)return;
+  const contents=JSON.parse(dec.decode(await decrypt(await get(spec.manifest),current,spec.manifest)));
+  if(id!==episode)return;
+  if(!contents.pics?.length||!contents.people||!contents.resources)throw Error('data');
+  data=contents;secret=current;byId=new Map(data.pics.map(p=>[p.id,p]));
+  keyField.value='';entry.reset();keyField.value='';locked.hidden=true;inside.hidden=false;
+  idleDeadline=Date.now()+idleLimit;
+  go({view:'home'},true);checkIdle()
+ }catch(e){
+  if(id!==episode)return;
+  if(part==='code'&&e.name==='OperationError'){
+   message.textContent='That code didn’t match. Check the words and numbers and try again.';keyField.value='';keyField.setAttribute('aria-invalid','true');keyField.focus()
+  }else{
+   if(secret)lock();
+   message.textContent='The album didn’t load. Check your connection and try again.'
+  }
+ }finally{
+  code='';if(id===episode){submit.disabled=false;submit.textContent='Open album';opening=false}
+ }
+};
+async function getURL(file,pdf=false){
+ const cache=pdf?pdfPool:pool,token=episode,v=stamp;
+ if(cache.has(file))return cache.get(file);
+ const promise=resource(file).then(buf=>{
+  if(token!==episode||(!pdf&&v!==stamp))throw Error('closed');
+  const url=URL.createObjectURL(new Blob([buf],{type:pdf?'application/pdf':'image/webp'}));cache.set(file,url);return url;
+ }).catch(error=>{if(cache.get(file)===promise)cache.delete(file);throw error});
+ cache.set(file,promise);return promise
+}
+async function fill(im){
+ const name=im.dataset.asset;
+ try{const u=await getURL(name);if(im.isConnected){im.src=u;im.alt=im.dataset.alt}}
+ catch{
+  if(!im.isConnected)return;
+  im.alt='Photo unavailable. Select to try again.';
+  if(im.closest('.viewer-media'))im.replaceWith(btn('Try loading again',()=>showPic(index),'outline'))
+ }
+}
+function img(id,small=false,lazy=true){
+ const target=byId.get(id);const im=$el('img');im.alt=target?.title||'Photograph';im.dataset.alt=im.alt;
+ im.dataset.asset=id+(small?'.thumb.webp':'.webp');im.decoding='async';
+ if(lazy)cardsObserver.observe(im);else queueMicrotask(()=>fill(im));
+ return im
+}
+function art(id,cls='photobox',list=null,small=false){
+ const b=btn('',()=>preview(id,list),cls);b.append(img(id,small));b.setAttribute('aria-label','Enlarge '+byId.get(id).title);return b
+}
+function preview(id,list){
+ queue=list&&list.includes(id)?list:[id];index=queue.indexOf(id);showPic(index);
+ if(!dlg.open)dlg.showModal();
+ dlg.querySelector('.closeview')?.focus({preventScroll:true})
+}
+function temporaryPDF(label,name,cls='prime'){
+ const b=btn(label,async()=>{
+  if(!secret)return;const token=episode;b.disabled=true;b.textContent='Preparing…';
+  try{
+   const u=await getURL(name,true);
+   if(token!==episode||!b.isConnected)return;
+   const link=$el('a',cls==='textlink'?'textlink':'file-ready','Save PDF');
+   link.href=u;link.download=name;link.rel='noreferrer noopener';
+   const open=$el('a','textlink','View PDF');open.href=u;open.target='_blank';open.rel='noreferrer noopener';
+   const wrap=make('div','actions',open,link);b.replaceWith(wrap);open.focus({preventScroll:true})
+  }catch{if(!b.isConnected)return;b.disabled=false;b.textContent='Try the PDF again';notice('The PDF could not load. Check your connection.')}
+ },cls);return b
+}
+function showPic(k){
+ if(!queue.length)return;
+ index=(k+queue.length)%queue.length;
+ const current=byId.get(queue[index]);if(!current)return;
+ const im=img(current.id,false,false);const media=make('div','viewer-media',im);
+ const zoom=btn('Zoom in',()=>{const big=media.classList.toggle('zoom');zoom.textContent=big?'Fit image':'Zoom in';zoom.setAttribute('aria-pressed',String(big));if(big){media.scrollLeft=(media.scrollWidth-media.clientWidth)/2;media.scrollTop=(media.scrollHeight-media.clientHeight)/2}else media.scrollTo(0,0)});
+ im.onclick=()=>zoom.click();
+ const close=btn('Close',()=>dlg.close(),'closeview');
+ const top=make('div','vtop',$el('strong','',queue.length>1?String(index+1)+' of '+queue.length:'Full image'),make('div','actions',zoom,close));
+ const title=$el('h2','',current.title);title.id='photo-title';
+ const desc=make('div','',title,para(current.note));
+ if(current.ref)desc.append(link('Open source',current.ref));
+ if(current.pdf)desc.append(temporaryPDF('Source PDF',current.id+'.pdf','textlink'));
+ const foot=make('div','vfooter',desc);
+ if(queue.length>1)foot.append(make('div','actions',btn('Previous',()=>showPic(index-1)),btn('Next',()=>showPic(index+1))));
+ const focus=dlg.contains(document.activeElement)?document.activeElement.textContent:'';
+ dlg.replaceChildren(make('div','dialogbox',top,media,foot));
+ if(dlg.open)([...dlg.querySelectorAll('button')].find(v=>v.textContent===focus)||close).focus({preventScroll:true});
+ let touch;
+ media.ontouchstart=e=>{touch=e.touches.length===1?e.touches[0]:null};
+ media.ontouchmove=e=>{if(e.touches.length!==1)touch=null};
+ media.ontouchend=e=>{
+  if(!touch||media.classList.contains('zoom')||queue.length<2||e.changedTouches.length!==1)return;
+  const dx=e.changedTouches[0].clientX-touch.clientX,dy=e.changedTouches[0].clientY-touch.clientY;
+  if(Math.abs(dx)>56&&Math.abs(dx)>1.6*Math.abs(dy))showPic(index+(dx<0?1:-1))
+ }
+}
+dlg.onclose=()=>{if(!dlg.open){dlg.replaceChildren();queue=[]}};
+dlg.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();showPic(index+(e.key==='ArrowLeft'?-1:1))}};
+function go(where,first=false){
+ if(!secret)return;
+ if(!first){tour[position]={...route,y:window.scrollY};position++;tour.length=position}
+ tour[position]=where;
+ try{history[first?'replaceState':'pushState']({p:position},'',location.pathname)}catch{}
+ render(where)
+}
+window.onpopstate=e=>{
+ if(!secret)return;
+ if(e.state?.p==null||!tour[e.state.p]){lock();return}
+ tour[position]={...route,y:window.scrollY};position=e.state.p;render(tour[position])
+};
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>go({view:b.dataset.view}));
+function jump(n){go({view:'book',n})}
+function family(id,person){go({view:'tree',id,person})}
+function render(next){
+ scrubView();route=next;
+ for(const b of document.querySelectorAll('nav button')){
+  if(b.dataset.view===route.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')
+ }
+ if(route.view==='home')home();else if(route.view==='tree')tree();else if(route.view==='photos')gallery();else book();
+ top();if(next.y)requestAnimationFrame(()=>scrollTo(0,next.y))
+}
+function chapterHeadline(label,title,description){
+ return make('div','sectionhead',tagline(label),$el('h1','',title),para(description))
+}
+function home(){
+ const headline=$el('h1');let [l,r]=data.title.split(' & ');headline.append(l+' ',$el('i','','&'),' '+r);
+ const main=make('div','',tagline('The family collection'),headline,$el('p','lede',data.intro),make('div','actions',btn('Explore the tree',()=>family(data.families[0][0]),'prime'),btn('Browse photos',()=>go({view:'photos'}),'outline')));
+ const fig=make('figure','',art(data.homePhoto,'photobox',[data.homePhoto,data.reunionImage]),make('figcaption','',data.homeCaption+' ',btn('See the caption',()=>preview(data.reunionImage,[data.homePhoto,data.reunionImage]),'textlink')));
+ page.append(make('div','hero',main,fig));
+ const quick=$el('div','quick'),sibs=data.families[1];
+ for(const id of sibs[5]){
+  const p=data.people[id];
+  const b=btn('',()=>family(sibs[0],id));b.append($el('strong','',p[0]),$el('span','subtitle',p[1]));quick.append(b)
+ }
+ const text=make('div','',tagline('In her own words'),$el('h2','',data.featureTitle),para(data.featureText),btn('Read the airport story',()=>jump(79),'textlink'));
+ page.append(make('section','strip feature',art(data.featurePicture,'thinpic'),text,quick));
+ const stories=$el('div','storygrid');
+ for(const [pic,title,detail,p] of data.more){
+  const b=btn('',()=>jump(p),'storycard');
+  b.append(make('span','frame',img(pic,true)),$el('h3','',title),$el('span','muted',detail));stories.append(b)
+ }
+ page.append(make('section','strip',tagline('From both branches'),$el('h2','', 'More family stories'),stories));
+ page.append(make('div','strip',tagline('Keep a copy'),$el('h2','','For the family bookshelf'),documents()))
+}
+function field(label,choices,selected,callback){
+ const s=$el('select');for(const [val,t] of choices)s.append(new Option(t,val));
+ s.value=selected;s.onchange=()=>callback(s.value);
+ return make('label','field',$el('span','',label),s)
+}
+function searchbar(label,placeholder,value,update){
+ const f=$el('input');f.type='search';f.placeholder=placeholder;f.autocomplete='off';f.spellcheck=false;
+ f.value=value||'';f.oninput=()=>update(f.value);
+ return make('label','field',$el('span','',label),f)
+}
+function tree(){
+ const fs=data.families,pe=data.people;
+ let branch=fs.find(a=>a[0]===route.id)||fs[0];
+ let person=route.person||branch[6];
+ const selector=field('Choose a branch',fs.map(f=>[f[0],f[1]]),branch[0],id=>family(id));
+ const choices=Object.entries(pe).sort((a,b)=>a[1][0].localeCompare(b[1][0])).map(([id,p])=>[id,p[0]+(p[0].startsWith('Christian ')?' · '+p[1]:'')]);
+ const finder=field('Find a person',choices,person,id=>{
+  const f=fs.find(r=>[...r[4],...r[5],...(r[8]||[])].includes(id));family(f[0],id)
+ });
+ const intro=chapterHeadline('People & connections','Family tree','Choose a family, then select a name to see the person’s work, the evidence and the next branch. The relationships are described from David’s point of view.');
+ page.append(intro,make('div','toolbar',selector,finder,btn('Full chart',()=>preview('Family-tree',data.pics.filter(p=>p.g==='tree').map(p=>p.id)),'outline')));
+ const card=$el('article','sidecard');card.tabIndex=-1;
+ function choose(id,user=false){
+  person=id;route.person=id;route.id=branch[0];finder.querySelector('select').value=id;
+  for(const button of diagram.querySelectorAll('[data-person]'))button.setAttribute('aria-pressed',String(button.dataset.person===id));
+  const p=pe[id];card.replaceChildren(tagline(p[2]),$el('h2','',p[0]),$el('strong','',p[1]));
+  if(p[4])card.append(art(p[4],'profile-pic'));
+  card.append(para(p[3]),btn('Read the evidence · p. '+p[5],()=>jump(p[5]),'textlink'));
+  const other=p[6].filter(v=>v!==branch[0]);
+  if(other.length){
+   const rail=make('div','captionline',$el('span','tag','Related branches'));
+   const nav=$el('div','sources');
+   for(const option of other){
+    const next=fs.find(r=>r[0]===option);
+    const included=[...next[4],...next[5],...(next[8]||[])].includes(id);
+    nav.append(btn(next[1],()=>family(option,included?id:undefined),'textlink'))
+   }rail.append(nav);card.append(rail)
+  }
+  if(user&&matchMedia('(max-width:780px)').matches){
+   const back=btn('Back to the branch',()=>{diagram.scrollIntoView({block:'start'});diagram.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})},'textlink');
+   card.append(back);card.focus({preventScroll:true});card.scrollIntoView({block:'start'})
+  }
+ }
+ function node(id){
+  const p=pe[id];const b=btn('',()=>choose(id,true),'person');b.dataset.person=id;
+  b.append($el('strong','',p[0]),$el('small','',p[1]));return b
+ }
+ const diagram=$el('div','tree-drawing'),kind=branch[7];
+ const label=t=>$el('div','rowlabel',t),line=cls=>$el('div','line '+cls);
+ if(kind==='line'){
+  diagram.classList.add('lineage');diagram.append(label('Following one possible line back'));
+  branch[5].forEach((id,i)=>{if(i)diagram.append(line(i===1||i===7?'sus':''));diagram.append(node(id))});
+  diagram.append($el('p','muted captionline','The dotted steps need special care. Open the chart for the sources at each generation.'));
+ }else{
+  diagram.append(label('Parents'),make('div','nodes',...branch[4].map(node)));
+  const c=kind==='memory'?'mem':kind==='inferred'||kind==='mixed'?'sus':'';
+  diagram.append(line(c),$el('div','connector',({mixed:'Named and inferred links',memory:'Family account',inferred:'Inferred relationship',record:'Named in the records'})[kind]),line(c),make('div','nodes',...branch[5].map(node)));
+  if(branch[8])diagram.append(label('Brothers named by David'),make('div','nodes',...branch[8].map(node)));
+ }
+ const desc=make('div','branch',$el('h2','',branch[2]),$el('p','desc',branch[3]),diagram);
+ const links=make('div','sources',btn('All four charts',()=>go({view:'photos',group:'tree'}),'textlink'),btn('How to read the evidence',()=>jump(4),'textlink'));
+ desc.append(links);page.append(make('section','treebody',desc,card));choose(person)
+}
+function gallery(){
+ const sections=[['featured','Family photographs'],['all','All photographs and records'],...Object.entries(data.groups)];
+ route.group=route.group||'featured';route.q=route.q||'';
+ const list=$el('div','gallery'),count=$el('div','results');count.setAttribute('aria-live','polite');
+ const more=btn('Show more',()=>{route.limit=(route.limit||24)+24;update(false)},'outline more');
+ const choose=field('Collection',sections,route.group,v=>{route.group=v;route.q='';search.querySelector('input').value='';update()});
+ const search=searchbar('Search the whole collection','Name, place, year or record',route.q,val=>{
+  route.q=val;route.group='all';choose.querySelector('select').value='all';update()
+ });
+ const reset=btn('Reset',()=>{route.group='featured';route.q='';choose.querySelector('select').value='featured';search.querySelector('input').value='';update()},'outline');
+ const update=(fresh=true)=>{
+  if(fresh){cardsObserver.disconnect();list.replaceChildren();route.limit=24}
+  const terms=clean(route.q).split(' '),filter=route.group;
+  const arr=filter==='featured'?data.featured.map(k=>byId.get(k)).filter(Boolean):data.pics.filter(x=>{
+    const hash=clean([x.id,x.title,x.note,data.groups[x.g]].join(' '));
+    return (x.g===filter||filter==='all')&&terms.every(w=>hash.includes(w))
+  });
+  const ids=arr.map(x=>x.id),limit=Math.min(route.limit||24,arr.length);
+  count.textContent=arr.length?'Showing '+limit+' of '+arr.length+(arr.length===1?' item':' items'):'No matches. Try one surname, a year or a different spelling.';
+  for(const p of arr.slice(list.childElementCount,limit)){
+   const b=btn('',()=>preview(p.id,ids),'tile');
+   b.setAttribute('aria-label',p.title+' · '+(p.note.toLowerCase().startsWith('unverified')?'Unverified lead':data.groups[p.g]));
+   b.append(make('span','frame',img(p.id,true)),$el('strong','',p.title),$el('span','subtitle',p.note.toLowerCase().startsWith('unverified')?'Unverified lead':data.groups[p.g]));list.append(b)
+  }
+  more.hidden=limit>=arr.length;
+  if(!fresh&&limit)list.children[Math.max(0,limit-(limit%24||24))]?.focus({preventScroll:true})
+ };
+ page.append(chapterHeadline('Photographs & original records','The picture collection','Open a photograph for a closer look, its caption and the source. The full collection includes page scans, close-ups and comparison records.'),make('div','toolbar',choose,search,reset),count,list,more);
+ update(false)
+}
+function documents(){
+ const docs=$el('div','docgrid');
+ const defs=[['Family-tree','The family tree','Four printable charts','Family-tree.pdf'],[data.homePhoto,'The complete album','86 pages of photographs, sources and notes','Family-tree-and-album.pdf']];
+ for(const [pic,label,detail,file] of defs){
+  const size=file==='Family-tree.pdf'?'11 MB':'15 MB';
+  const card=make('div','doc',img(pic,true),make('div','',$el('h3','',label),$el('p','muted',detail),temporaryPDF('Prepare PDF · '+size,file)));
+  docs.append(card)
+ }
+ return docs
+}
+function reference(label,url){
+ if(typeof url!=='number')return link(label,url);
+ return btn(label+' · p. '+url,()=>jump(url),'textlink')
+}
+function refs(arr){return !arr.length?null:make('div','sources',...arr.map(([label,url])=>reference(label,url)))}
+function pageNav(n){
+ const back=btn('Previous',()=>jump(n-1));back.disabled=n===1;
+ const forward=btn('Next',()=>jump(n+1));forward.disabled=n===reader.length;
+ return make('div','pagebar',btn('All chapters',()=>go({view:'book'}),'textlink'),make('div','pair',back,forward))
+}
+function showPage(n){
+ const part=reader[n-1],source=make('article','reader',pageNav(n),tagline('Album · Page '+n+' of '+reader.length),$el('h1','',part.title));
+ const images=part.body.filter(q=>q[0]==='pic').map(q=>q[1]);
+ for(const [type,a,b] of part.body){
+  if(type==='row'){
+   const dl=$el('dl');
+   for(const [head,description,sources] of a){
+    if(head)dl.append($el('dt','',head));
+    const dd=$el('dd','',description);
+    if(sources.length)dd.append(refs(sources));
+    dl.append(dd)
+   }
+   source.append(dl);
+  }else if(type==='jump'){
+   source.append(make('div','sources jump',reference(a[0],a[1])))
+  }else if(type==='pic'){
+   source.append(art(a,'photobox',images))
+  }else{
+   source.append($el(type==='sub'?'h2':'p',type==='caption'?'caption':'',a));
+   if(b.length)source.append(refs(b))
+  }
+ }
+ if(n===1)source.append(make('div','sources',btn('Explore individual relatives',()=>family(data.families[1][0]))));
+ source.append(pageNav(n));page.replaceChildren(source)
+}
+async function book(){
+ const current=stamp;
+ if(!reader){
+  page.append($el('p','muted','Opening the research notes…'));
+  try{const book=JSON.parse(dec.decode(await resource('book')));if(current!==stamp)return;reader=book}
+  catch{if(current===stamp)page.replaceChildren(para('The notes didn’t load. Please try again.'),btn('Try again',()=>render(route),'outline'));return}
+  page.replaceChildren()
+ }
+ if(route.n&&reader[route.n-1]){showPage(route.n);return}
+ const grid=$el('div','contents'),count=$el('p','results');
+ const update=()=>{
+  const query=clean(route.q||'');const terms=query.split(' ');
+  const results=reader.filter(p=>{
+   if(/^\d+$/.test(query))return p.page===Number(query);
+   const text=clean(p.title+' '+JSON.stringify(p.body));return terms.every(k=>text.includes(k))
+  });
+  grid.replaceChildren();
+  count.textContent=results.length?results.length+(results.length===1?' page':' pages'):'No matches. Try another name or the printed page number.';
+  for(const row of results){
+   const b=btn('',()=>jump(row.page));b.append($el('span','number',String(row.page).padStart(2,'0')),$el('span','',row.title));grid.append(b)
+  }
+ };
+ const search=searchbar('Find a chapter','Person, place or page number',route.q,q=>{route.q=q;update()});
+ const highlights=make('div','btray',...[['The three siblings',78],['Occupations',5],['The reunion',16],['Evidence',84],['Research log',86]].map(([s,n])=>btn(s,()=>jump(n))));
+ page.append(chapterHeadline('The research album','Read the family history','Read the chapters here or save the printable edition for later. Page numbers match the album. Please keep downloaded copies private.'),documents(),make('div','toolbar',search),highlights,count,grid);update()
+}
+
