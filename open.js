@@ -222,6 +222,12 @@ function home(){
  const main=make('div','',tagline('The family collection'),headline,$el('p','lede',data.intro),make('div','actions',btn('Explore the tree',()=>family(data.families[0][0]),'prime'),btn('Browse photos',()=>go({view:'photos'}),'outline')));
  const fig=make('figure','',art(data.homePhoto,'photobox',[data.homePhoto,data.reunionImage]),make('figcaption','',data.homeCaption+' ',btn('See the caption',()=>preview(data.reunionImage,[data.homePhoto,data.reunionImage]),'textlink')));
  page.append(make('div','hero',main,fig));
+ if(data.latest){
+  const {image,heading,intro,action,page:target}=data.latest;
+  const summary=make('div','',tagline('The newest chapter'),$el('h2','',heading),para(intro),btn(action,()=>jump(target),'textlink'));
+  const chart=art(image,'photobox',data.pics.filter(p=>p.g==='tree').map(p=>p.id));
+  page.append(make('section','strip newest',summary,chart))
+ }
  const quick=$el('div','quick'),sibs=data.families[1];
  for(const id of sibs[5]){
   const p=data.people[id];
@@ -252,7 +258,7 @@ function tree(){
  let branch=fs.find(a=>a[0]===route.id)||fs[0];
  let person=route.person||branch[6];
  const selector=field('Choose a branch',fs.map(f=>[f[0],f[1]]),branch[0],id=>family(id));
- const choices=Object.entries(pe).sort((a,b)=>a[1][0].localeCompare(b[1][0])).map(([id,p])=>[id,p[0]+(p[0].startsWith('Christian ')?' · '+p[1]:'')]);
+ const choices=Object.entries(pe).sort((a,b)=>a[1][0].localeCompare(b[1][0])).map(([id,p])=>[id,p[7]||p[0]+(p[0].startsWith('Christian ')?' · '+p[1]:'')]);
  const finder=field('Find a person',choices,person,id=>{
   const f=fs.find(r=>[...r[4],...r[5],...(r[8]||[])].includes(id));family(f[0],id)
  });
@@ -291,13 +297,16 @@ function tree(){
   branch[5].forEach((id,i)=>{if(i)diagram.append(line(i===1||i===7?'sus':''));diagram.append(node(id))});
   diagram.append($el('p','muted captionline','The dotted steps need special care. Open the chart for the sources at each generation.'));
  }else{
-  diagram.append(label('Parents'),make('div','nodes',...branch[4].map(node)));
-  const c=kind==='memory'?'mem':kind==='inferred'||kind==='mixed'?'sus':'';
-  diagram.append(line(c),$el('div','connector',({mixed:'Named and inferred links',memory:'Family account',inferred:'Inferred relationship',record:'Named in the records'})[kind]),line(c),make('div','nodes',...branch[5].map(node)));
-  if(branch[8])diagram.append(label('Brothers named by David'),make('div','nodes',...branch[8].map(node)));
+  const pair=kind==='couple';
+  diagram.append(label(pair?'Spouses':'Parents'),make('div','nodes',...branch[4].map(node)));
+  if(!pair){
+   const c=kind==='memory'?'mem':kind==='inferred'||kind==='mixed'?'sus':'';
+   diagram.append(line(c),$el('div','connector',({mixed:'Named and inferred links',memory:'Family account',inferred:'Inferred relationship',record:'Named in the records'})[kind]),line(c),make('div','nodes',...branch[5].map(node)))
+  }
+  if(branch[8])diagram.append(label(branch[9]||'Siblings'),make('div','nodes',...branch[8].map(node)));
  }
  const desc=make('div','branch',$el('h2','',branch[2]),$el('p','desc',branch[3]),diagram);
- const links=make('div','sources',btn('All four charts',()=>go({view:'photos',group:'tree'}),'textlink'),btn('How to read the evidence',()=>jump(4),'textlink'));
+ const links=make('div','sources',btn('All family charts',()=>go({view:'photos',group:'tree'}),'textlink'),btn('How to read the evidence',()=>jump(4),'textlink'));
  desc.append(links);page.append(make('section','treebody',desc,card));choose(person)
 }
 function gallery(){
@@ -332,10 +341,10 @@ function gallery(){
 }
 function documents(){
  const docs=$el('div','docgrid');
- const defs=[['Family-tree','The family tree','Four printable charts','Family-tree.pdf'],[data.homePhoto,'The complete album','86 pages of photographs, sources and notes','Family-tree-and-album.pdf']];
+ const defs=[['Family-tree','The family tree',data.pics.filter(p=>p.g==='tree').length+' printable charts','Family-tree.pdf'],[data.homePhoto,'The complete album',(data.pageCount?data.pageCount+' pages of photographs':'Photographs')+', sources and notes','Family-tree-and-album.pdf']];
  for(const [pic,label,detail,file] of defs){
-  const size=file==='Family-tree.pdf'?'11 MB':'15 MB';
-  const card=make('div','doc',img(pic,true),make('div','',$el('h3','',label),$el('p','muted',detail),temporaryPDF('Prepare PDF · '+size,file)));
+  const size=data.docSizes?.[file];
+  const card=make('div','doc',img(pic,true),make('div','',$el('h3','',label),$el('p','muted',detail),temporaryPDF('Prepare PDF'+(size?' · '+size:''),file)));
   docs.append(card)
  }
  return docs
@@ -398,7 +407,7 @@ async function book(){
   }
  };
  const search=searchbar('Find a chapter','Person, place or page number',route.q,q=>{route.q=q;update()});
- const highlights=make('div','btray',...[['The three siblings',78],['Occupations',5],['The reunion',16],['Evidence',84],['Research log',86]].map(([s,n])=>btn(s,()=>jump(n))));
+ const highlights=make('div','btray',...[['Close family',data.latest?.page||27],['The three siblings',78],['Occupations',5],['The reunion',16],['Evidence',data.latest?89:84],['Research log',data.pageCount||86]].map(([s,n])=>btn(s,()=>jump(n))));
  page.append(chapterHeadline('The research album','Read the family history','Read the chapters here or save the printable edition for later. Page numbers match the album. Please keep downloaded copies private.'),documents(),make('div','toolbar',search),highlights,count,grid);update()
 }
 

@@ -289,4 +289,10 @@ footer button{flex-shrink:0}
 }
 @media(max-width:359px){.bar nav button{font-size:.86rem}.brand{font-size:1.23rem}.lock{padding:0 .69rem}.hero h1{font-size:2.74rem}.tile .subtitle{font-size:.82rem}.vtop strong{font-size:.83rem}.hero .actions button{font-size:.92rem}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+.newest{display:grid;grid-template-columns:1fr minmax(360px,47%);align-items:center;gap:clamp(2rem,6vw,6rem)}
+.newest h2{margin:.8rem 0}
+.newest p{font-size:1.1rem;max-width:43ch}
+.newest .textlink{margin-top:.7rem}
+.newest .photobox{margin:0;border:1px solid #d3cbbb;padding:6px;background:#fffdf7;box-shadow:0 5px 22px #213b3512}
+@media(max-width:780px){.newest{grid-template-columns:1fr;gap:1.3rem}.newest p{font-size:1rem}}
 
