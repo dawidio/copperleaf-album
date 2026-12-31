@@ -299,8 +299,17 @@ function personChoices(){
   const homes=data.families.filter(h=>inHouse(h,key));
   const current=homes.filter(h=>!side||side.households.includes(h[0]));
   const home=current.find(h=>h[0]===route.id)||current[0]||homes[0];
-  const label=p[7]||p[0], names=[p[0],label.split(" · ")[0],...(lookup.aliases?.[key]||[])];
-  return {key,label,detail:p[1],home:home?.[0],side:current.length?route.side:'',names};
+  const label=p[7]||p[0], [display,...notes]=label.split(' · ');
+  const names=[p[0],display,...notes.filter(s=>/^\p{Lu}\p{Ll}+$/u.test(s)),...(lookup.aliases?.[key]||[])];
+  const shortName=clean(display).split(' ').length===1;
+  const initials=clean(p[0]).split(' ');
+  if(initials.length>2&&initials.every(x=>x.length>1)){
+   const letters=initials.slice(0,-1).map(s=>s[0]).join('');
+   names.push(letters+' '+initials.at(-1));
+  }
+  const firstDetail=p[1].split(' · ');
+  if(firstDetail.length>1&&/^\p{Lu}\p{Ll}+$/u.test(firstDetail[0]))names.push(firstDetail[0]);
+  return {key,label,shortName,detail:p[1],home:home?.[0],side:current.length?route.side:'',names};
  }).filter(x=>x.home);
  for(const note of lookup.notes||[]){
   entries.push({key:note.id,label:note.name,detail:'Family note',names:[note.name],note});
@@ -311,15 +320,23 @@ function matchNames(rows,value){
  const q=clean(value);
  if(!q)return [];
  const parts=q.split(' ');
+ const familyLabels=Object.values(data.paths||{}).map(side=>clean(side.label));
+ const other=parts.filter(s=>!familyLabels.includes(s));
  const ranked=[];
  for(const row of rows){
   const names=row.names.map(clean);
   const words=names.join(' ').split(' ');
-  if(!parts.every(part=>words.some(word=>word.startsWith(part)||(part.length>=3&&word.includes(part)))))continue;
+  if(!parts.every(part=>words.some(word=>word.startsWith(part)||(part.length>=3&&word.includes(part))))){
+   // A shortened profile can suggest a given name without supplying an unrecorded surname.
+   if(row.shortName&&parts.length===2&&other.length===1&&other[0].length>=2&&clean(row.label.split(' · ')[0]).startsWith(other[0])){
+    ranked.push({row:{...row,partialName:true},rank:4})
+   }
+   continue
+  }
   const rank=names.includes(q)?0:names.some(n=>n.startsWith(q))?1:parts.every(part=>words.some(word=>word.startsWith(part)))?2:3;
   ranked.push({row,rank});
  }
- const shortlist=ranked.some(hit=>hit.rank<3)?ranked.filter(hit=>hit.rank<3):ranked;
+ const shortlist=ranked.some(hit=>hit.rank<3)?ranked.filter(hit=>hit.rank!==3):ranked;
  return shortlist.sort((a,b)=>a.rank-b.rank||a.row.label.localeCompare(b.row.label)).map(x=>x.row)
 }
 function personSearch(){
@@ -357,7 +374,7 @@ function personSearch(){
   counter.textContent=hits.length?(hits.length===1?'1 match':hits.length+' matches')+' across both families.':'No match in either family. Try a shorter name or another spelling.';
   for(const item of hits){
    const control=btn('',()=>select(item),'namechoice');
-   const hint=item.note?'Family note · relationship open':item.detail+(item.side!==route.side?' · Opens Both families':'');
+   const hint=item.note?'Family note · relationship open':(item.partialName?'Given name only · ':'')+item.detail+(item.side!==route.side?' · Opens Both families':'');
    control.append($el('strong','',item.label),$el('span','',hint));results.append(control)
   }
   results.scrollTop=0;
