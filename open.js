@@ -232,7 +232,12 @@ function render(next){
   if(b.dataset.view===route.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')
  }
  if(route.view==='home')home();else if(route.view==='tree')tree();else if(route.view==='photos')gallery();else book();
- top();if(next.y)requestAnimationFrame(()=>scrollTo(0,next.y))
+ top();
+ if(next.showProfile){
+  delete next.showProfile;
+  const card=page.querySelector('.sidecard');
+  if(card){card.focus({preventScroll:true});card.scrollIntoView({block:'start'})}
+ }else if(next.y)requestAnimationFrame(()=>scrollTo(0,next.y))
 }
 function chapterHeadline(label,title,description){
  return make('div','sectionhead',tagline(label),$el('h1','',title),para(description))
@@ -248,7 +253,8 @@ function home(){
   panel.append(make('figure','',art(pic,'photobox',portraits.map(p=>p[0])),
    make('figcaption','',caption,btn(action,()=>jump(n),'textlink'))))
  }
- page.append(make('div','hero history-home',main,panel));
+ const search=personSearch();search.box.classList.add('name-home');
+ page.append(search.box,make('div','hero history-home',main,panel));
  if(side||data.latest){
   const {image,heading,intro,action,page:target}=side?{image:side.chart,heading:side.label+' family tree',intro:side.households.length+' households. Follow the names on the chart, then visit each family for the records behind it.',action:'Read from the chart',page:side.page}:data.latest;
   const summary=make('div','',tagline('Generations'),$el('h2','',heading),para(intro),btn(action,()=>jump(target),'textlink'));
@@ -286,6 +292,92 @@ function searchbar(label,placeholder,value,update){
  f.value=value||'';f.oninput=()=>update(f.value);
  return make('label','field',$el('span','',label),f)
 }
+const inHouse=(f,key)=>f[4].includes(key)||f[5].includes(key)||!!f[8]?.includes(key);
+function personChoices(){
+ const lookup=data.nameSearch||{},side=sideNow();
+ const entries=Object.entries(data.people).map(([key,p])=>{
+  const homes=data.families.filter(h=>inHouse(h,key));
+  const current=homes.filter(h=>!side||side.households.includes(h[0]));
+  const home=current.find(h=>h[0]===route.id)||current[0]||homes[0];
+  const label=p[7]||p[0], names=[p[0],label.split(" · ")[0],...(lookup.aliases?.[key]||[])];
+  return {key,label,detail:p[1],home:home?.[0],side:current.length?route.side:'',names};
+ }).filter(x=>x.home);
+ for(const note of lookup.notes||[]){
+  entries.push({key:note.id,label:note.name,detail:'Family note',names:[note.name],note});
+ }
+ return entries;
+}
+function matchNames(rows,value){
+ const q=clean(value);
+ if(!q)return [];
+ const parts=q.split(' ');
+ const ranked=[];
+ for(const row of rows){
+  const names=row.names.map(clean);
+  const words=names.join(' ').split(' ');
+  if(!parts.every(part=>words.some(word=>word.startsWith(part)||(part.length>=3&&word.includes(part)))))continue;
+  const rank=names.includes(q)?0:names.some(n=>n.startsWith(q))?1:parts.every(part=>words.some(word=>word.startsWith(part)))?2:3;
+  ranked.push({row,rank});
+ }
+ const shortlist=ranked.some(hit=>hit.rank<3)?ranked.filter(hit=>hit.rank<3):ranked;
+ return shortlist.sort((a,b)=>a.rank-b.rank||a.row.label.localeCompare(b.row.label)).map(x=>x.row)
+}
+function personSearch(){
+ const rows=personChoices();
+ const box=make('section','namesearch');
+ const field=searchbar('Search for a person','First name, last name or nickname','',update);
+ const input=field.querySelector('input');
+ input.maxLength=100;input.enterKeyHint='search';
+ const remove=btn('Clear',()=>{input.value='';update('');input.focus()},'outline');
+ const counter=$el('p','namecount');
+ counter.id='name-status';counter.setAttribute('role','status');counter.setAttribute('aria-live','polite');
+ input.setAttribute('aria-describedby',counter.id);
+ const results=make('div','nameresults');
+ results.id='name-results';input.setAttribute('aria-controls',results.id);
+ const rail=make('div','namerow',field,remove);
+ box.append(rail,counter,results);
+ const tip=sideNow()?'Search both families. Matches outside this branch open in Both families.':'Search both families in any name order.';
+ function showNote(item){
+  input.value=item.label;route.nameQuery=item.label;remove.hidden=false;
+  const card=make('article','namenote',tagline('Family note'),$el('h2','',item.label),para(item.note.text));
+  card.tabIndex=-1;
+  results.replaceChildren(card);counter.textContent='This name is waiting for a place in the tree.';
+  card.focus({preventScroll:true});card.scrollIntoView({block:'nearest'});
+ }
+ function select(item){
+  if(item.note){showNote(item);return}
+  go({view:'tree',id:item.home,person:item.key,side:item.side,showProfile:true});
+ }
+ function update(value){
+  route.nameQuery=value;
+  const empty=!value.trim();
+  remove.hidden=empty;results.replaceChildren();counter.textContent=tip;
+  if(empty)return;
+  const hits=matchNames(rows,value);
+  counter.textContent=hits.length?(hits.length===1?'1 match':hits.length+' matches')+' across both families.':'No match in either family. Try a shorter name or another spelling.';
+  for(const item of hits){
+   const control=btn('',()=>select(item),'namechoice');
+   const hint=item.note?'Family note · relationship open':item.detail+(item.side!==route.side?' · Opens Both families':'');
+   control.append($el('strong','',item.label),$el('span','',hint));results.append(control)
+  }
+  results.scrollTop=0;
+ }
+ box.onkeydown=e=>{
+  if(e.isComposing)return;
+  if(e.key==='Escape'){e.preventDefault();remove.click();return}
+  const buttons=Array.from(results.querySelectorAll('button')),i=buttons.indexOf(e.target);
+  if(!buttons.length)return;
+  if(e.key==='Enter'&&e.target===input){
+   e.preventDefault();if(buttons.length===1)buttons[0].click();else buttons[0].focus();
+  }else if(e.key==='ArrowDown'&&(i>=0||e.target===input)){
+   e.preventDefault();buttons[Math.min(i+1,buttons.length-1)].focus()
+  }else if(e.key==='ArrowUp'&&i>=0){
+   e.preventDefault();(i===0?input:buttons[i-1]).focus()
+  }
+ };
+ input.value=route.nameQuery||'';update(input.value);
+ return {box,rows,select};
+}
 function tree(){
  const side=sideNow();
  const fs=side?side.households.map(id=>data.families.find(f=>f[0]===id)):data.families;
@@ -295,11 +387,21 @@ function tree(){
  let person=route.person||branch[6];
  const selector=field('Choose a branch',fs.map(f=>[f[0],f[1]]),branch[0],id=>family(id));
  const choices=Object.entries(pe).sort((a,b)=>a[1][0].localeCompare(b[1][0])).map(([id,p])=>[id,p[7]||p[0]+(p[0].startsWith('Christian ')?' · '+p[1]:'')]);
- const finder=field('Find a person',choices,person,id=>{
-  const f=fs.find(r=>[...r[4],...r[5],...(r[8]||[])].includes(id));family(f[0],id)
+ const search=personSearch();
+ const finder=field('Browse names',choices,person,id=>{
+  const item=search.rows.find(row=>row.key===id);
+  if(!item)return;
+  if(item.note)finder.querySelector('select').value=person;
+  search.select(item)
  });
- const intro=chapterHeadline(side?.heading||'People & connections','Family tree','Choose a family, then select a name to see the person’s work, the evidence and the next branch. The relationships are described from David’s point of view.');
- page.append(intro,make('div','toolbar',selector,finder,btn(side?'Family chart':'Full chart',()=>preview(side?.chart||'Family-tree',charts()),'outline')));
+ const notes=search.rows.filter(x=>x.note&&(!side||x.note.side===route.side));
+ if(notes.length){
+  const group=$el('optgroup');group.label='Family notes';
+  for(const item of notes)group.append(new Option(item.label,item.key));
+  finder.querySelector('select').append(group)
+ }
+ const intro=chapterHeadline(side?.heading||'People & connections','Family tree','Type a name or browse a branch. Relationships are described from David’s point of view.');
+ page.append(intro,search.box,make('div','toolbar',selector,finder,btn(side?'Family chart':'Full chart',()=>preview(side?.chart||'Family-tree',charts()),'outline')));
  const card=$el('article','sidecard');card.tabIndex=-1;
  function choose(id,user=false){
   person=id;route.person=id;route.id=branch[0];finder.querySelector('select').value=id;
@@ -317,7 +419,7 @@ function tree(){
     nav.append(btn(next[1],()=>family(option,included?id:undefined),'textlink'))
    }rail.append(nav);card.append(rail)
   }
-  if(user&&matchMedia('(max-width:780px)').matches){
+  if((user||route.showProfile)&&matchMedia('(max-width:780px)').matches){
    const back=btn('Back to the branch',()=>{diagram.scrollIntoView({block:'start'});diagram.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true})},'textlink');
    card.append(back);card.focus({preventScroll:true});card.scrollIntoView({block:'start'})
   }
